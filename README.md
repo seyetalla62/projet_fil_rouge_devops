@@ -134,3 +134,43 @@ Test réalisé le 27 novembre 2026 sur une machine virtuelle Ubuntu 20.04, avec 
 - L'application d'origine est **PARSHAV-DEV/user_login** (React, Express, MongoDB). Son README indique « Open-source and free to use » mais le dépôt ne contient pas de fichier de licence. Le code applicatif n'a pas été modifié, hormis la lecture du port et de l'URL de l'API depuis des variables d'environnement.
 - Les dépendances de départ (notamment Create React App) contiennent des vulnérabilités connues, signalées par `npm audit` : un traitement est prévu lors des étapes de sécurité.
 - Le projet ne contient pas encore de tests automatisés.
+
+## Intégration continue avec Jenkins
+
+À chaque mise à jour de la branche `main`, Jenkins récupère le projet et exécute le pipeline déclaratif décrit dans le fichier [`Jenkinsfile`](Jenkinsfile), versionné à la racine du dépôt.
+
+### Job Jenkins
+
+| Paramètre | Valeur |
+|---|---|
+| Type de job | Pipeline |
+| Définition | **Pipeline script from SCM** |
+| SCM | Git |
+| Dépôt | `https://github.com/seyetalla62/projet_fil_rouge_devops.git` |
+| Branche | `*/main` |
+| Chemin du script | `Jenkinsfile` |
+
+### Déclenchement
+
+Le job est déclenché par **webhook GitHub** : un événement `push` sur la branche `main` envoie une requête à Jenkins (`/github-webhook/`), qui démarre un build. Jenkins étant local, le webhook passe par un relais public vers la machine qui héberge Jenkins.
+
+### Identifiants (credentials)
+
+Aucun secret n'est stocké dans le dépôt. Les valeurs sensibles sont enregistrées dans les credentials Jenkins :
+
+| Identifiant | Type | Contenu |
+|---|---|---|
+| `dockerhub-creds` | Username with password | Compte et jeton Docker Hub |
+| `fil-rouge-env` | Secret file | Fichier de configuration `.env` fourni à Docker Compose |
+
+### État d'avancement du pipeline
+
+| Étape | État |
+|---|---|
+| Checkout du dépôt | Fait |
+| Préparation de la configuration | À venir |
+| Build des images (tag = numéro de build) | À venir |
+| Déploiement avec Docker Compose | À venir |
+| Smoke tests (frontend et API) | À venir |
+| Publication sur Docker Hub | À venir |
+| Notifications (console et email) et nettoyage | À venir |
