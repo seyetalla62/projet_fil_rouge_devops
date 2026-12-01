@@ -168,8 +168,8 @@ Aucun secret n'est stocké dans le dépôt. Les valeurs sensibles sont enregistr
 | Étape | État |
 |---|---|
 | Checkout du dépôt | Fait |
-| Préparation de la configuration | À venir |
-| Build des images (tag = numéro de build) | À venir |
+| Préparation de la configuration | Fait |
+| Build des images (tag = numéro de build) | Fait |
 | Déploiement avec Docker Compose | À venir |
 | Smoke tests (frontend et API) | À venir |
 | Publication sur Docker Hub | À venir |
