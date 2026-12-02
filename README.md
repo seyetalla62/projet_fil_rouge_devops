@@ -170,7 +170,7 @@ Aucun secret n'est stocké dans le dépôt. Les valeurs sensibles sont enregistr
 | Checkout du dépôt | Fait |
 | Préparation de la configuration | Fait |
 | Build des images (tag = numéro de build) | Fait |
-| Déploiement avec Docker Compose | À venir |
-| Smoke tests (frontend et API) | À venir |
-| Publication sur Docker Hub | À venir |
+| Déploiement avec Docker Compose | Fait |
+| Smoke tests (frontend et API) | Fait |
+| Publication sur Docker Hub | Fait |
 | Notifications (console et email) et nettoyage | À venir |
