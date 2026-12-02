@@ -28,13 +28,10 @@ pipeline {
 
         stage('Préparation de la configuration') {
             steps {
-                // Le .env est généré dans le workspace Jenkins : il n'est jamais commité
-                sh '''
-                    set +x
-                    cp .env.example .env
-                    sed -i "s/^MONGO_PASSWORD=.*/MONGO_PASSWORD=$(openssl rand -hex 16)/" .env
-                    sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
-                '''
+                // Le .env vient du credential Jenkins (Secret file) : il n'est jamais commité
+                withCredentials([file(credentialsId: 'fil-rouge-env', variable: 'ENV_FILE')]) {
+                    sh 'cp "$ENV_FILE" .env && chmod 600 .env'
+                }
             }
         }
 
@@ -43,6 +40,57 @@ pipeline {
                 sh 'docker compose build'
                 sh 'docker image ls --filter "reference=*/fil-rouge-*"'
             }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh 'docker compose down -v --remove-orphans || true'
+                sh 'docker compose up -d'
+                sh 'docker compose ps'
+            }
+        }
+
+        stage('Smoke test') {
+            steps {
+                sh '''
+                    set -e
+                    echo "Smoke test du frontend : http://localhost:3000"
+                    curl -fsS --retry 20 --retry-delay 3 --retry-connrefused -o /dev/null -w "HTTP %{http_code}\\n" http://localhost:3000
+                    echo "Smoke test de l'API : http://localhost:5000/api/health"
+                    curl -fsS --retry 20 --retry-delay 3 --retry-connrefused http://localhost:5000/api/health | tee health.json
+                    echo
+                    grep -q '"status":"ok"' health.json
+                '''
+            }
+        }
+
+        stage('Push sur Docker Hub') {
+            when {
+                expression { currentBuild.currentResult == 'SUCCESS' }
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub-creds', usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                    sh '''
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        docker push "$DOCKERHUB_USER/fil-rouge-backend:$IMAGE_TAG"
+                        docker push "$DOCKERHUB_USER/fil-rouge-frontend:$IMAGE_TAG"
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "SUCCÈS - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - images publiées avec le tag ${env.BUILD_NUMBER}"
+        }
+        failure {
+            echo "ÉCHEC - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - voir la console Jenkins"
+        }
+        always {
+            sh 'docker compose down -v --remove-orphans || true'
+            sh 'docker logout || true'
+            sh 'rm -f .env health.json'
         }
     }
 }
