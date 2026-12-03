@@ -173,4 +173,52 @@ Aucun secret n'est stocké dans le dépôt. Les valeurs sensibles sont enregistr
 | Déploiement avec Docker Compose | Fait |
 | Smoke tests (frontend et API) | Fait |
 | Publication sur Docker Hub | Fait |
-| Notifications (console et email) et nettoyage | À venir |
+| Notifications (console et email) et nettoyage | Fait |
+
+### Lancer le pipeline
+
+- **Automatiquement** : un `git push` sur la branche `main` déclenche un build (webhook GitHub, voir plus bas).
+- **Manuellement** : dans Jenkins, ouvrir le job `projet_fil_rouge_devops`, puis cliquer sur **Build Now**.
+
+Le pipeline exécute dans l'ordre : Checkout, Préparation de la configuration, Build des images, Deploy, Smoke test, Push sur Docker Hub. Le push n'a lieu que si toutes les étapes précédentes ont réussi. Chaque image est taguée avec le numéro du build Jenkins : `talla04/fil-rouge-backend:<n° du build>` et `talla04/fil-rouge-frontend:<n° du build>`.
+
+Prérequis de la machine Jenkins : Docker avec le plugin Compose, l'utilisateur `jenkins` dans le groupe `docker`, et les ports 3000 et 5000 libres (le pipeline y déploie l'application). Avant un build, aucune pile lancée à la main ne doit tourner sur ces ports.
+
+### Smoke tests
+
+Après le déploiement, le pipeline attend (30 tentatives, une toutes les 3 secondes) que les deux adresses répondent :
+
+| Cible | URL |
+|---|---|
+| Frontend | `http://localhost:3000` |
+| Point de santé de l'API | `http://localhost:5000/api/health` (réponse attendue : `{"status":"ok","db":"connected"}`) |
+
+### Déclenchement par webhook
+
+Un webhook GitHub (événement `push`, type de contenu `application/json`) prévient Jenkins à chaque push. Jenkins étant sur un réseau local, inaccessible depuis Internet, le message passe par un relais :
+
+`GitHub -> smee.io -> client smee (port local 9000) -> docs/relay-webhook.py -> Jenkins (/github-webhook/)`
+
+Le script `docs/relay-webhook.py` est nécessaire parce que le client smee retire la barre oblique finale de l'adresse. Jenkins répond alors par une redirection, et la requête POST devient un GET refusé (erreur 405). Le script renvoie la requête à l'adresse exacte.
+
+Démarrage du relais, sur la machine qui héberge Jenkins :
+
+```bash
+python3 docs/relay-webhook.py &
+smee --url <URL_DU_CANAL_SMEE> --port 9000 &
+```
+
+L'adresse du canal smee n'est pas publiée dans le dépôt. Dans le job, le déclencheur « GitHub hook trigger for GITScm polling » est activé.
+
+### Notifications
+
+- **Console Jenkins** : le pipeline affiche `SUCCÈS` ou `ÉCHEC` avec le nom du job et le numéro du build.
+- **Email** : un message est envoyé dans les deux cas, avec le nom du job, le numéro du build, le résultat et le lien du build. Le serveur SMTP est configuré dans Jenkins (Manage Jenkins, System, E-mail Notification : Gmail, port 465, SSL, mot de passe d'application). L'adresse du destinataire est la variable globale `NOTIFY_EMAIL`, définie dans Jenkins. Aucune de ces valeurs n'est dans le dépôt. Un échec d'envoi n'interrompt pas le build.
+
+### Nettoyage
+
+À la fin de chaque build (succès ou échec), le pipeline arrête et supprime la pile Compose avec ses volumes, exécute `docker logout` et supprime les fichiers `.env` et `health.json` de l'espace de travail.
+
+### Preuves
+
+Les preuves d'exécution (builds réussis et échoués, étapes, tags publiés, captures expurgées) sont dans [`docs/preuve-jenkins.md`](docs/preuve-jenkins.md).
