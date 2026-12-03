@@ -81,16 +81,43 @@ pipeline {
     }
 
     post {
-        success {
-            echo "SUCCÈS - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - images publiées avec le tag ${env.BUILD_NUMBER}"
-        }
-        failure {
-            echo "ÉCHEC - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - voir la console Jenkins"
-        }
         always {
+            // Nettoyage : arrêt de la pile, déconnexion de Docker Hub, suppression des fichiers sensibles
             sh 'docker compose down -v --remove-orphans || true'
             sh 'docker logout || true'
             sh 'rm -f .env health.json'
+        }
+        success {
+            echo "SUCCÈS - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - images publiées avec le tag ${env.BUILD_NUMBER}"
+            script {
+                try {
+                    mail to: env.NOTIFY_EMAIL,
+                         subject: "[Jenkins] SUCCÈS - ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                         body: """Job : ${env.JOB_NAME}
+Build : #${env.BUILD_NUMBER}
+Résultat : SUCCÈS
+Images publiées : ${env.DOCKERHUB_USER}/fil-rouge-backend:${env.BUILD_NUMBER} et ${env.DOCKERHUB_USER}/fil-rouge-frontend:${env.BUILD_NUMBER}
+Détails : ${env.BUILD_URL}"""
+                } catch (err) {
+                    echo "Notification par email impossible : ${err.message}"
+                }
+            }
+        }
+        failure {
+            echo "ÉCHEC - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - voir la console Jenkins"
+            script {
+                try {
+                    mail to: env.NOTIFY_EMAIL,
+                         subject: "[Jenkins] ÉCHEC - ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                         body: """Job : ${env.JOB_NAME}
+Build : #${env.BUILD_NUMBER}
+Résultat : ÉCHEC
+Aucune image n'a été publiée sur Docker Hub.
+Détails : ${env.BUILD_URL}console"""
+                } catch (err) {
+                    echo "Notification par email impossible : ${err.message}"
+                }
+            }
         }
     }
 }
