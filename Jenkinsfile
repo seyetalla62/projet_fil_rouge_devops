@@ -54,10 +54,25 @@ pipeline {
             steps {
                 sh '''
                     set -e
+                    rm -f health.json
+                    wait_for() {
+                        url="$1"
+                        for i in $(seq 1 30); do
+                            if curl -fsS -o /dev/null "$url"; then
+                                echo "OK : $url (tentative $i)"
+                                return 0
+                            fi
+                            echo "Pas encore prêt : $url (tentative $i/30)"
+                            sleep 3
+                        done
+                        echo "ÉCHEC : $url ne répond pas"
+                        return 1
+                    }
                     echo "Smoke test du frontend : http://localhost:3000"
-                    curl -fsS --retry 20 --retry-delay 3 --retry-connrefused -o /dev/null -w "HTTP %{http_code}\\n" http://localhost:3000
+                    wait_for http://localhost:3000
                     echo "Smoke test de l'API : http://localhost:5000/api/health"
-                    curl -fsS --retry 20 --retry-delay 3 --retry-connrefused http://localhost:5000/api/health | tee health.json
+                    wait_for http://localhost:5000/api/health
+                    curl -fsS http://localhost:5000/api/health | tee health.json
                     echo
                     grep -q '"status":"ok"' health.json
                 '''
