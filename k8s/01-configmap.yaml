@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fil-rouge-config
+  namespace: fil-rouge
+data:
+  MONGO_DB: "accounts"
+  PORT: "5000"
