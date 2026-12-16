@@ -12,9 +12,9 @@ pipeline {
     }
 
     environment {
-        DOCKERHUB_USER       = 'talla04'
-        IMAGE_TAG            = "${env.BUILD_NUMBER}"
-        COMPOSE_PROJECT_NAME = 'filrouge-ci'
+        DOCKERHUB_USER = 'talla04'
+        IMAGE_TAG      = "${env.BUILD_NUMBER}"
+        K8S_NAMESPACE  = 'fil-rouge'
     }
 
     stages {
@@ -42,47 +42,7 @@ pipeline {
             }
         }
 
-        stage('Deploy') {
-            steps {
-                sh 'docker compose down -v --remove-orphans || true'
-                sh 'docker compose up -d'
-                sh 'docker compose ps'
-            }
-        }
-
-        stage('Smoke test') {
-            steps {
-                sh '''
-                    set -e
-                    rm -f health.json
-                    wait_for() {
-                        url="$1"
-                        for i in $(seq 1 30); do
-                            if curl -fsS -o /dev/null "$url"; then
-                                echo "OK : $url (tentative $i)"
-                                return 0
-                            fi
-                            echo "Pas encore prêt : $url (tentative $i/30)"
-                            sleep 3
-                        done
-                        echo "ÉCHEC : $url ne répond pas"
-                        return 1
-                    }
-                    echo "Smoke test du frontend : http://localhost:3000"
-                    wait_for http://localhost:3000
-                    echo "Smoke test de l'API : http://localhost:5000/api/health"
-                    wait_for http://localhost:5000/api/health
-                    curl -fsS http://localhost:5000/api/health | tee health.json
-                    echo
-                    grep -q '"status":"ok"' health.json
-                '''
-            }
-        }
-
         stage('Push sur Docker Hub') {
-            when {
-                expression { currentBuild.currentResult == 'SUCCESS' }
-            }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'dockerhub-creds', usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
                     sh '''
@@ -93,17 +53,104 @@ pipeline {
                 }
             }
         }
+
+        stage('Kubernetes : Secret et manifestes') {
+            steps {
+                withCredentials([
+                    file(credentialsId: 'kubeconfig-local', variable: 'KUBECONFIG'),
+                    file(credentialsId: 'fil-rouge-env', variable: 'ENV_FILE')
+                ]) {
+                    sh '''
+                        set -e
+                        kubectl cluster-info
+                        # Ordre : Namespace, configuration, Secret, puis les charges de travail
+                        kubectl apply -f k8s/00-namespace.yaml
+                        kubectl apply -f k8s/01-configmap.yaml
+                        kubectl -n "$K8S_NAMESPACE" create secret generic fil-rouge-secret \
+                            --from-env-file="$ENV_FILE" --dry-run=client -o yaml | kubectl apply -f -
+                        kubectl apply -f k8s/10-mongo.yaml
+                        kubectl apply -f k8s/20-backend.yaml
+                        kubectl apply -f k8s/30-frontend.yaml
+                    '''
+                }
+            }
+        }
+
+        stage('Kubernetes : images du build') {
+            steps {
+                withCredentials([file(credentialsId: 'kubeconfig-local', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        set -e
+                        kubectl -n "$K8S_NAMESPACE" set image deployment/backend  backend="$DOCKERHUB_USER/fil-rouge-backend:$IMAGE_TAG"
+                        kubectl -n "$K8S_NAMESPACE" set image deployment/frontend frontend="$DOCKERHUB_USER/fil-rouge-frontend:$IMAGE_TAG"
+                    '''
+                }
+            }
+        }
+
+        stage('Attente des déploiements') {
+            steps {
+                withCredentials([file(credentialsId: 'kubeconfig-local', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        set -e
+                        kubectl -n "$K8S_NAMESPACE" rollout status statefulset/mongo   --timeout=180s
+                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/backend  --timeout=180s
+                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/frontend --timeout=180s
+                        kubectl -n "$K8S_NAMESPACE" wait --for=condition=Ready pod -l app=mongo    --timeout=120s
+                        kubectl -n "$K8S_NAMESPACE" wait --for=condition=Ready pod -l app=backend  --timeout=120s
+                        kubectl -n "$K8S_NAMESPACE" wait --for=condition=Ready pod -l app=frontend --timeout=120s
+                        kubectl -n "$K8S_NAMESPACE" get pods -o wide
+                    '''
+                }
+            }
+        }
+
+        stage('Smoke test') {
+            steps {
+                withCredentials([file(credentialsId: 'kubeconfig-local', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        set -e
+                        rm -f health.json
+                        NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+                        wait_for() {
+                            url="$1"
+                            for i in $(seq 1 30); do
+                                if curl -fsS -o /dev/null "$url"; then
+                                    echo "OK : $url (tentative $i)"
+                                    return 0
+                                fi
+                                echo "Pas encore prêt : $url (tentative $i/30)"
+                                sleep 3
+                            done
+                            echo "ÉCHEC : $url ne répond pas"
+                            return 1
+                        }
+                        echo "Smoke test du frontend : http://$NODE_IP:30080"
+                        wait_for "http://$NODE_IP:30080"
+
+                        # Le backend n'a qu'un Service interne : on l'atteint par un port-forward temporaire
+                        kubectl -n "$K8S_NAMESPACE" port-forward svc/backend 15000:5000 >/dev/null 2>&1 &
+                        PF_PID=$!
+                        trap 'kill $PF_PID 2>/dev/null || true' EXIT
+                        sleep 2
+                        echo "Smoke test de l'API : /api/health via le Service backend"
+                        wait_for http://localhost:15000/api/health
+                        curl -fsS http://localhost:15000/api/health | tee health.json
+                        echo
+                        grep -q '"status":"ok"' health.json
+                    '''
+                }
+            }
+        }
     }
 
     post {
         always {
-            // Nettoyage : arrêt de la pile, déconnexion de Docker Hub, suppression des fichiers sensibles
-            sh 'docker compose down -v --remove-orphans || true'
             sh 'docker logout || true'
             sh 'rm -f .env health.json'
         }
         success {
-            echo "SUCCÈS - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - images publiées avec le tag ${env.BUILD_NUMBER}"
+            echo "SUCCÈS - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - déployé sur Kubernetes (namespace fil-rouge), images taguées ${env.BUILD_NUMBER}"
             script {
                 try {
                     mail to: env.NOTIFY_EMAIL,
@@ -111,7 +158,7 @@ pipeline {
                          body: """Job : ${env.JOB_NAME}
 Build : #${env.BUILD_NUMBER}
 Résultat : SUCCÈS
-Images publiées : ${env.DOCKERHUB_USER}/fil-rouge-backend:${env.BUILD_NUMBER} et ${env.DOCKERHUB_USER}/fil-rouge-frontend:${env.BUILD_NUMBER}
+Images déployées : ${env.DOCKERHUB_USER}/fil-rouge-backend:${env.BUILD_NUMBER} et ${env.DOCKERHUB_USER}/fil-rouge-frontend:${env.BUILD_NUMBER}
 Détails : ${env.BUILD_URL}"""
                 } catch (err) {
                     echo "Notification par email impossible : ${err.message}"
@@ -122,12 +169,20 @@ Détails : ${env.BUILD_URL}"""
             echo "ÉCHEC - Job ${env.JOB_NAME} - build #${env.BUILD_NUMBER} - voir la console Jenkins"
             script {
                 try {
+                    withCredentials([file(credentialsId: 'kubeconfig-local', variable: 'KUBECONFIG')]) {
+                        sh 'kubectl -n fil-rouge get pods -o wide || true'
+                        sh 'kubectl -n fil-rouge get events --sort-by=.lastTimestamp | tail -15 || true'
+                    }
+                } catch (err) {
+                    echo "Diagnostic Kubernetes indisponible : ${err.message}"
+                }
+                try {
                     mail to: env.NOTIFY_EMAIL,
                          subject: "[Jenkins] ÉCHEC - ${env.JOB_NAME} #${env.BUILD_NUMBER}",
                          body: """Job : ${env.JOB_NAME}
 Build : #${env.BUILD_NUMBER}
 Résultat : ÉCHEC
-Aucune image n'a été publiée sur Docker Hub.
+Les étapes suivantes ont été interrompues.
 Détails : ${env.BUILD_URL}console"""
                 } catch (err) {
                     echo "Notification par email impossible : ${err.message}"
