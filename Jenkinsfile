@@ -11,6 +11,11 @@ pipeline {
         githubPush()
     }
 
+    parameters {
+        booleanParam(name: 'FORCE_FAILURE', defaultValue: false,
+                     description: "Démonstration : fait échouer le smoke test de l'API pour vérifier l'arrêt du pipeline et la notification d'échec")
+    }
+
     environment {
         DOCKERHUB_USER = 'talla04'
         IMAGE_TAG      = "${env.BUILD_NUMBER}"
@@ -106,6 +111,9 @@ pipeline {
         }
 
         stage('Smoke test') {
+            environment {
+                SMOKE_API_PATH = "${params.FORCE_FAILURE ? '/api/route-inexistante' : '/api/health'}"
+            }
             steps {
                 withCredentials([file(credentialsId: 'kubeconfig-local', variable: 'KUBECONFIG')]) {
                     sh '''
@@ -134,8 +142,8 @@ pipeline {
                         trap 'kill $PF_PID 2>/dev/null || true' EXIT
                         sleep 2
                         echo "Smoke test de l'API : /api/health via le Service backend"
-                        wait_for http://localhost:15000/api/health
-                        curl -fsS http://localhost:15000/api/health | tee health.json
+                        wait_for "http://localhost:15000$SMOKE_API_PATH"
+                        curl -fsS "http://localhost:15000$SMOKE_API_PATH" | tee health.json
                         echo
                         grep -q '"status":"ok"' health.json
                     '''
