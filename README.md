@@ -222,3 +222,44 @@ L'adresse du canal smee n'est pas publiée dans le dépôt. Dans le job, le déc
 ### Preuves
 
 Les preuves d'exécution (builds réussis et échoués, étapes, tags publiés, captures expurgées) sont dans [`docs/preuve-jenkins.md`](docs/preuve-jenkins.md).
+
+## Déploiement sur Kubernetes (TP4)
+
+Le pipeline Jenkins construit les images, les publie sur Docker Hub, puis déploie l'application sur un cluster Kubernetes (Minikube) dans le namespace `fil-rouge`. Les manifestes sont dans `k8s/` (voir `k8s/README.md`). Les preuves sont dans [`docs/preuve-kubernetes.md`](docs/preuve-kubernetes.md).
+
+### Lancer le pipeline
+
+1. Vérifier que le cluster tourne sur la machine de Jenkins : `minikube status` (sinon `minikube start`).
+2. Dans Jenkins, ouvrir le job `projet_fil_rouge_devops` et cliquer sur **Build Now**.
+3. Pour démontrer l'échec : **Build with Parameters**, cocher `FORCE_FAILURE`. Le smoke test de l'API interroge alors une route inexistante, le pipeline s'arrête et la notification d'échec est envoyée.
+
+### Mode de déclenchement
+
+- **Manuel** : Build Now / Build with Parameters (utilisé pour les builds présentés dans les preuves).
+- **Automatique** : le `Jenkinsfile` déclare `githubPush()`. Jenkins étant local, un webhook GitHub est relayé par smee.io jusqu'à Jenkins (voir la section Jenkins). Ce webhook peut être désactivé dans les réglages du dépôt GitHub.
+
+### Étapes du pipeline
+
+1. Checkout et préparation de la configuration (`.env` fourni par un credential).
+2. Build des images, taguées avec le numéro du build.
+3. Publication sur Docker Hub, avant le déploiement.
+4. Création ou mise à jour du Secret Kubernetes à partir du credential, puis `apply` dans l'ordre : Namespace, ConfigMap, Secret, MongoDB, backend, frontend.
+5. Mise à jour des Deployments avec les tags du build courant (`kubectl set image`).
+6. Attente des déploiements (`rollout status`) et des pods prêts.
+7. Smoke tests du frontend et de l'API (`/api/health`). Un échec interrompt le pipeline.
+8. Notification du résultat (console et email).
+
+### Credentials Jenkins
+
+| ID | Type | Rôle |
+|---|---|---|
+| `dockerhub-creds` | Username with password | identifiant et token Docker Hub pour publier les images |
+| `kubeconfig-local` | Secret file | kubeconfig donnant accès au cluster Minikube |
+| `fil-rouge-env` | Secret file | fichier `.env` : valeurs sensibles, converti en Secret Kubernetes |
+
+Aucune valeur sensible n'est dans le dépôt : le fichier `.env` est ignoré par Git, seul `.env.example` (valeurs fictives) est publié, et le Secret réel est créé à l'exécution.
+
+### Canal de notification
+
+- **Console** : lignes `SUCCÈS - …` ou `ÉCHEC - …` à la fin du build.
+- **Email** : envoyé par l'étape `mail` du `post` avec le nom du job, le numéro du build, le résultat et le lien du build. L'adresse du destinataire vient de la variable d'environnement globale Jenkins `NOTIFY_EMAIL` (Manage Jenkins, System), et le serveur SMTP est configuré dans la section « E-mail Notification » du même écran.
